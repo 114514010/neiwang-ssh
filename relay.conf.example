@@ -4,3 +4,6 @@ PORT_MIN=7100
 PORT_MAX=7199
 TOKEN=改成你自己的随机令牌
 AUDIT=audit.jsonl
+# 证书落到磁盘，重启后指纹不变（否则每次重启指纹都换，agent 得重新 pin）
+CERT=relay.crt
+KEY=relay.key
