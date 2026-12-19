@@ -1,0 +1,22 @@
+# 接收端（有公网 IP 的机器）：/etc/systemd/system/publish-relay.service
+[Unit]
+Description=publish relay (SSH 反向发布服务端)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/publish
+EnvironmentFile=-/opt/publish/relay-env
+ExecStart=/opt/publish/publish-linux-amd64 server --listen ${LISTEN} --port-min ${PORT_MIN} --port-max ${PORT_MAX} --token ${TOKEN} --audit /var/log/publish/audit.jsonl
+Restart=always
+RestartSec=2
+User=root
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=read-only
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,6 @@
+# 填好 TOKEN 和 PIN（PIN 是接收端启动时打印的指纹，只存在这台机器上）
+RELAY=你的服务器地址:7000
+TOKEN=换成你的随机令牌
+LOCAL=127.0.0.1:22
+WANT_PORT=0
+PIN=

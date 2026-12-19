@@ -1,0 +1,6 @@
+# 复制为 relay.conf 再填。relay.conf 已在 .gitignore 里，别提交
+LISTEN=:7000
+PORT_MIN=7100
+PORT_MAX=7199
+TOKEN=改成你自己的随机令牌
+AUDIT=audit.jsonl

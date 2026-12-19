@@ -1,0 +1,21 @@
+# 发送端（无公网 IP 的机器）：/etc/systemd/system/publish-agent.service
+[Unit]
+Description=publish agent (把本机 SSH 发布到公网)
+After=network-online.target ssh.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/publish
+EnvironmentFile=-/opt/publish/publish-env
+ExecStart=/opt/publish/publish-linux-amd64 agent --relay ${RELAY} --token ${TOKEN} --local ${LOCAL} --port ${WANT_PORT} --pin ${PIN} --state /var/lib/publish/state.json --audit /var/log/publish/agent-audit.jsonl
+Restart=always
+RestartSec=3
+StateDirectory=publish
+LogsDirectory=publish
+NoNewPrivileges=yes
+PrivateTmp=yes
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target
