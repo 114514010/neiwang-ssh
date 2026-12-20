@@ -23,14 +23,32 @@ if [ -f "$PIDF" ] && kill -0 "$(cat $PIDF)" 2>/dev/null; then
 fi
 rm -f "$PIDF"
 
-PINARG="--pin -"
-[ -n "${PIN:-}" ] && PINARG="--pin $PIN"
+# 指纹必填：空着就等于不校验，中间人可完整解密控制通道并拿走 token
+if [ -z "${PIN:-}" ]; then
+  echo "拒绝启动：publish.conf 里 PIN 为空。指纹在接收端日志里（grep 指纹 relayd.log）"
+  echo "确实要跳过校验，请把 PIN 写成 - 并加 INSECURE=1"
+  exit 1
+fi
+PINARG="--pin $PIN"
 
 CERTARG=""
 [ -n "${AGENT_CERT:-}" ] && CERTARG="--cert $AGENT_CERT --key ${AGENT_KEY:-agent.key}"
 
-setsid nohup "$BIN" agent --relay "$RELAY" --token "$TOKEN" --local "$LOCAL" \
-  --port "$WANT_PORT" --state "$STATE" --audit agent-audit.jsonl $PINARG $CERTARG >> "$LOG" 2>&1 &
+# 令牌落 0600 文件再传路径，避免出现在 ps / /proc/<pid>/cmdline
+TOKENARG=""
+if [ -n "${TOKEN:-}" ]; then
+  printf '%s' "$TOKEN" > .token
+  chmod 600 .token
+  TOKENARG="--token-file .token"
+elif [ -n "${TOKEN_FILE:-}" ]; then
+  TOKENARG="--token-file $TOKEN_FILE"
+fi
+
+INSARG=""
+[ "${INSECURE:-0}" = "1" ] && INSARG="--insecure"
+
+setsid nohup "$BIN" agent --relay "$RELAY" $TOKENARG --local "$LOCAL" \
+  --port "$WANT_PORT" --state "$STATE" --audit agent-audit.jsonl $PINARG $CERTARG $INSARG >> "$LOG" 2>&1 &
 echo $! > "$PIDF"
 sleep 3
 if kill -0 "$(cat $PIDF)" 2>/dev/null; then

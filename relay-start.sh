@@ -19,11 +19,33 @@ if [ -n "${CERT:-}" ] && [ -n "${KEY:-}" ] && [ ! -f "$CERT" ]; then
 fi
 PIDF=relayd.pid
 if [ -f "$PIDF" ] && kill -0 "$(cat $PIDF)" 2>/dev/null; then echo "已在运行 pid=$(cat $PIDF)"; exit 0; fi
+
+# 接收端必须能确认 agent 身份，否则拒绝启动
+if [ -z "${ALLOW_FP:-}" ] && [ -z "${CLIENT_CA:-}" ] && [ "${INSECURE:-0}" != "1" ]; then
+  echo "拒绝启动：relay.conf 里 ALLOW_FP / CLIENT_CA 都为空，无法确认 agent 身份"
+  echo "先把 agent 日志里打印的证书指纹填进 ALLOW_FP，或设 INSECURE=1 承担风险"
+  exit 1
+fi
+
+# 令牌落 0600 文件再传路径，避免出现在 ps / /proc/<pid>/cmdline
+TOKENARG=""
+if [ -n "${TOKEN:-}" ]; then
+  printf '%s' "$TOKEN" > .token
+  chmod 600 .token
+  TOKENARG="--token-file .token"
+elif [ -n "${TOKEN_FILE:-}" ]; then
+  TOKENARG="--token-file $TOKEN_FILE"
+fi
+
+INSARG=""
+[ "${INSECURE:-0}" = "1" ] && INSARG="--insecure"
+
 setsid nohup "$BIN" server --listen "${LISTEN:-:7000}" \
   --port-min "${PORT_MIN:-7100}" --port-max "${PORT_MAX:-7199}" \
-  --token "${TOKEN:-}" --audit "${AUDIT:-audit.jsonl}" \
+  $TOKENARG --audit "${AUDIT:-audit.jsonl}" \
   ${CERT:+--cert "$CERT"} ${KEY:+--key "$KEY"} \
-  ${ALLOW_FP:+--allow-agent-fp "$ALLOW_FP"} >> relayd.log 2>&1 &
+  ${ALLOW_FP:+--allow-agent-fp "$ALLOW_FP"} ${CLIENT_CA:+--client-ca "$CLIENT_CA"} \
+  $INSARG >> relayd.log 2>&1 &
 echo $! > "$PIDF"
 sleep 2
 if kill -0 "$(cat $PIDF)" 2>/dev/null; then
