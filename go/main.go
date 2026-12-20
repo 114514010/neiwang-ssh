@@ -28,12 +28,15 @@ import (
 	"time"
 )
 
-const version = "1.2.0"
+const version = "1.3.0"
 
 // 访问侧配额：单个公网端口同时在线的访客数、单个来源 IP 的并发数
 const (
 	maxVisitorsPerPort = 128
 	maxVisitorsPerIP   = 16
+	// 单接收端最多挂几个 agent 会话、单会话最多挂几个待配对访客（N-16：sessions/pending 无界会吃满内存）
+	maxSessions          = 128
+	maxPendingPerSession = 512
 )
 
 var exitHook func()
@@ -362,6 +365,13 @@ func (sv *server) handleVisitor(s *session, v net.Conn, pubPort int) {
 	peer := v.RemoteAddr().String()
 	cid := fmt.Sprintf("%s-%d", s.id, time.Now().UnixNano()%1e9)
 	s.mu.Lock()
+	if len(s.pending) >= maxPendingPerSession {
+		s.mu.Unlock()
+		logLimited("pending-full", 5*time.Second, "会话 %s 待配对访客已满（%d），拒绝 %s", s.id, maxPendingPerSession, peer)
+		sv.audit.Write(map[string]any{"ev": "busy", "port": pubPort, "peer": peer, "why": "pending-full"})
+		v.Close()
+		return
+	}
 	s.pending[cid] = v
 	s.mu.Unlock()
 	s.send("CONN " + cid)
@@ -487,6 +497,14 @@ func (sv *server) handleControl(c net.Conn) {
 	want := 0
 	if len(f) > 2 {
 		want, _ = strconv.Atoi(f[2])
+	}
+	sv.mu.Lock()
+	full := len(sv.sessions) >= maxSessions
+	sv.mu.Unlock()
+	if full {
+		logLimited("sessions-full", 5*time.Second, "拒绝：会话数已满（%d）%s", maxSessions, c.RemoteAddr())
+		c.Write([]byte("ERR too-many-sessions\n"))
+		return
 	}
 	port := sv.pools.alloc(want)
 	if port == 0 {
