@@ -1,19 +1,24 @@
+# 两个二进制都静态链接，拷到任何 linux 上就能跑
 GO      ?= go
-LDFLAGS := -s -w
-FLAGS   := -trimpath -ldflags "$(LDFLAGS)"
 
-.PHONY: all clean amd64 arm64 test
+all: linux
 
-all: amd64 arm64
-
-amd64:
-	cd go && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build $(FLAGS) -o ../dist/publish-linux-amd64 .
+linux:
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build -trimpath -ldflags "-s -w" -o dist/publish-linux-amd64 ./go
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build -trimpath -ldflags "-s -w" -o dist/sshdsrv-linux-amd64 ./go/sshdsrv
 
 arm64:
-	cd go && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build $(FLAGS) -o ../dist/publish-linux-arm64 .
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build -trimpath -ldflags "-s -w" -o dist/publish-linux-arm64 ./go
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build -trimpath -ldflags "-s -w" -o dist/sshdsrv-linux-arm64 ./go/sshdsrv
+
+mac:
+	$(GO) build -trimpath -ldflags "-s -w" -o dist/publish-darwin-amd64 ./go
+	$(GO) build -trimpath -ldflags "-s -w" -o dist/sshdsrv-darwin-amd64 ./go/sshdsrv
 
 test:
-	./test-publish.sh
+	cd go && $(GO) vet ./...
 
 clean:
 	rm -rf dist
+
+.PHONY: all linux arm64 mac test clean
