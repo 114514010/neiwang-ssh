@@ -1,5 +1,18 @@
 # 更新记录
 
+## v1.3.0（2026-12-20）
+
+第三轮审计的收官项，全部改完并重新跑通 15 项验收。
+
+### 安全
+- **N-14 配置文件不再被 source**：新增 `conf.sh`（只按 `KEY=VALUE` 逐行解析、去掉行尾 `#` 注释），`start.sh`/`relay-start.sh`/`status.sh`/`connect.sh`/`start-bore.sh`/`test-publish.sh` 全部改用 `conf_load`。此前 `. ./publish.conf` 等于"配置文件可写 = 任意命令执行"，现在配置里写 `TOKEN=$(rm -rf ~)` 也只会被当成字面值。
+- **N-16 会话与待配对访客加上限**：`maxSessions=128`（超限直接回 `ERR too-many-sessions`，不再分配端口）、`maxPendingPerSession=512`（超限断开并记 `busy why=pending-full`），避免长期运行被无限注册或无限挂待配对连接吃满内存。
+- 并发安全用 `go build -race` 版本跑完整验收验证：`DATA RACE` 计数 0。
+
+### 变更
+- `version` 子命令返回 `1.3.0`。
+- `artifacts/v1.3.0/{SHA256SUMS,build-info.txt}` 记录四个产物的哈希；同源码多次 `make` 哈希一致（可复现构建）。
+
 ## v1.2.0（2026-12-20）
 
 修第三方审计第三轮指出的问题，并补上 v1.1.0 遗留的两条（`stop.sh` 误报、sshdsrv 握手）。
