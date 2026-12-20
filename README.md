@@ -63,6 +63,8 @@ bore.pub 是公共中继：**免注册、给裸 TCP 端口**，但端口随机�
 
 脚本按 `uname -m` 自动选 `dist/publish-linux-amd64` 或 `dist/publish-linux-arm64`，平板（aarch64）直接跑。
 
+> 从网页/压缩包拿到仓库时脚本可能没有执行位（GitHub 网页下载会丢文件模式），先 `chmod +x *.sh` 再跑。
+
 ## 3. 配置
 
 `relay.conf`（接收端）
@@ -141,14 +143,14 @@ AGENT_KEY=agent.key
 
 另外本轮新增实测：单 IP 24 并发只放行 16 条（`busy` 审计 8 条）；无令牌 `DATA` 被断开；`status --json` 端口可机器读。
 
-`./test-publish.sh` 跑完整 15 项回归。
+`./test-publish.sh` 跑完整 15 项回归；v1.3.0 另在**全新克隆**的仓库上重编重跑一遍，15/15 PASS，且克隆构建哈希与 `artifacts/v1.3.0/SHA256SUMS` 一致。
 
 ## 6. 装成系统服务
 
 ```bash
 # 1) 目录与用户
 sudo useradd --system --home /opt/neiwang-ssh --shell /usr/sbin/nologin publish || true
-sudo mkdir -p /opt/neiwang-ssh && sudo cp publish-linux-amd64 preflight.sh /opt/neiwang-ssh/
+sudo mkdir -p /opt/neiwang-ssh && sudo cp publish-linux-amd64 preflight.sh conf.sh /opt/neiwang-ssh/
 sudo chmod +x /opt/neiwang-ssh/preflight.sh
 
 # 2) 令牌：内容就是令牌本身，权限必须 600（preflight 会检查）
@@ -179,6 +181,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now publish-relay
 4. **`ss -lntp` 里的 pid 是监听者。** 查“发送端用了哪个端口”要看它自己写的 `state.json`，别从 `ss` 里猜。
 5. **阻塞 `accept()` 导致端口假活。** 会话断开后循环卡在 `accept` 上，端口一直 LISTEN 却不响应。给 `Accept` 设 deadline，超时回头查会话存活。
 6. **测试脚本自己把被测进程干掉了。** 清理时按端口 kill，结果拿的是接收端的 pid。清理要按 pid 文件走。
+7. **带 `.git` 的克隆编译出来哈希不一样。** Go 默认 `-buildvcs` 会把提交信息嵌进二进制，同一份源码在有/无 `.git` 的目录里产出两种哈希。Makefile 里加 `-buildvcs=false` 后两边一致。
 
 ## 8. 已知限制
 
