@@ -73,7 +73,7 @@ P2=$(pport /tmp/gp_s2.json)
 P2PID=$(python3 -c "import json;print(json.load(open('/tmp/gp_s2.json'))['pid'])" 2>/dev/null || echo 0)
 [ "$P2PID" != "0" ] && kill "$P2PID" 2>/dev/null
 sleep 2
-echo "   （杀掉后该端口监听数: $(ss -lnt | grep -c ":$P2")"
+echo "   （杀掉后该端口监听数: $(ss -lnt | grep -c ":$P2"))"
 
 echo "== 9 审计日志完整性 =="
 R=$(python3 - <<'PY'
