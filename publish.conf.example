@@ -1,12 +1,14 @@
-# ===== 发送端配置（复制为 publish.conf，它在 .gitignore 里）=====
+# 复制为 publish.conf 再填。publish.conf 已在 .gitignore 里，别提交
 RELAY=your.relay.host:7000      # 接收端 host:port
-TOKEN=改成你自己的随机令牌       # 与接收端一致
+TOKEN=改成你自己的随机令牌       # 与接收端一致；脚本会写进 0600 的 .token 再传 --token-file
+# TOKEN_FILE=/etc/neiwang-ssh/token   # 或直接指定令牌文件，优先于 TOKEN
 LOCAL=127.0.0.1:2222            # 要发布的本地服务
 WANT_PORT=0                     # 0=自动分配
 STATE=state.json
 LOG=agent.log
-# 接收端证书 SHA256 指纹：固定它，中间人换证书立刻被发现
+# 接收端证书 SHA256 指纹，必填：空着程序直接拒绝启动（中间人可完整解密并拿走 token）
 PIN=
-# 客户端证书：接收端用 --allow-agent-fp 固定它，实现双向认证
+# 客户端证书：接收端用 --allow-agent-fp 固定它，实现双向认证；首次启动自动生成
 AGENT_CERT=agent.crt
 AGENT_KEY=agent.key
+# INSECURE=1                    # 确实要跳过校验时再打开，程序会一直警告

@@ -3,9 +3,12 @@ LISTEN=:7000
 PORT_MIN=7100
 PORT_MAX=7199
 TOKEN=改成你自己的随机令牌
+# TOKEN_FILE=/etc/neiwang-ssh/token   # 或指定令牌文件，优先于 TOKEN
 AUDIT=audit.jsonl
 # 证书落到磁盘，重启后指纹不变（否则每次重启指纹都换，agent 得重新 pin）
 CERT=relay.crt
 KEY=relay.key
-# 只接受这个 SHA256 指纹的 agent 证书；agent 侧 --cert/--key 生成的证书指纹会打印在日志里
+# 只接受这些 SHA256 指纹的 agent 证书，逗号分隔；空 = 拒绝启动（除非 INSECURE=1）
 ALLOW_FP=
+# CLIENT_CA=agent-ca.crt        # 或者用 CA 签发的客户端证书
+# INSECURE=1                    # 确实要跳过客户端证书校验时再打开
