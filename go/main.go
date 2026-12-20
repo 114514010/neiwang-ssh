@@ -6,6 +6,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -27,9 +28,23 @@ import (
 	"time"
 )
 
-const version = "1.0.0"
+const version = "1.1.0"
 
 var exitHook func()
+
+const maxLine = 4096
+
+// readLine 读一行，超过 maxLine 直接判错，避免对端不发换行把内存吃光
+func readLine(br *bufio.Reader) (string, error) {
+	s, err := br.ReadSlice('\n')
+	if err == bufio.ErrBufferFull {
+		return "", fmt.Errorf("控制帧超过 %d 字节，断开", maxLine)
+	}
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(s)), nil
+}
 
 func logf(format string, a ...any) {
 	fmt.Fprintf(os.Stderr, "%s %s\n", time.Now().Format("2006-01-02 15:04:05"), fmt.Sprintf(format, a...))
@@ -46,7 +61,7 @@ func NewAudit(path string) *Audit {
 	if path == "" {
 		return nil
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		logf("审计文件打不开: %v", err)
 		return nil
@@ -201,6 +216,8 @@ type session struct {
 }
 
 func (s *session) send(line string) {
+	// 与 close(s.out) 之间仍有时间窗口，recover 兜住 send on closed channel
+	defer func() { _ = recover() }()
 	if s.dead.Load() {
 		return
 	}
@@ -347,17 +364,17 @@ func (sv *server) handleControl(c net.Conn) {
 	defer c.Close()
 	rd := bufio.NewReader(c)
 	c.SetReadDeadline(time.Now().Add(15 * time.Second))
-	line, err := rd.ReadString('\n')
+	line, err := readLine(rd)
 	if err != nil {
 		return
 	}
 	c.SetReadDeadline(time.Time{})
-	f := strings.Fields(strings.TrimSpace(line))
+	f := strings.Fields(line)
 	if len(f) < 2 || f[0] != "HELLO" {
 		c.Write([]byte("ERR bad-handshake\n"))
 		return
 	}
-	if sv.token != "" && f[1] != sv.token {
+	if sv.token != "" && subtle.ConstantTimeCompare([]byte(f[1]), []byte(sv.token)) != 1 {
 		logf("拒绝：token 不符 %s", c.RemoteAddr())
 		c.Write([]byte("ERR bad-token\n"))
 		return
@@ -384,11 +401,11 @@ func (sv *server) handleControl(c net.Conn) {
 	go sv.servePort(s, port)
 
 	for {
-		line, err := rd.ReadString('\n')
+		line, err := readLine(rd)
 		if err != nil {
 			break
 		}
-		if strings.HasPrefix(strings.TrimSpace(line), "PING") {
+		if strings.HasPrefix(line, "PING") {
 			s.send("PONG")
 		}
 	}
@@ -411,12 +428,12 @@ func (sv *server) handleData(c net.Conn) {
 	}()
 	rd := bufio.NewReader(c)
 	c.SetReadDeadline(time.Now().Add(10 * time.Second))
-	line, err := rd.ReadString('\n')
+	line, err := readLine(rd)
 	if err != nil {
 		return
 	}
 	c.SetReadDeadline(time.Time{})
-	f := strings.Fields(strings.TrimSpace(line))
+	f := strings.Fields(line)
 	if len(f) < 2 || f[0] != "DATA" {
 		return
 	}
@@ -456,13 +473,23 @@ func runServer(args []string) {
 	listen := fs.String("listen", ":7000", "控制端口监听地址")
 	lo := fs.Int("port-min", 7100, "公网端口下限")
 	hi := fs.Int("port-max", 7199, "公网端口上限")
-	token := fs.String("token", "", "访问令牌，空表示不校验")
+	token := fs.String("token", "", "访问令牌（会出现在 ps 里，建议改用 --token-file）")
+	tokenFile := fs.String("token-file", "", "令牌文件路径（0600），优先于 --token")
 	cert := fs.String("cert", "", "TLS 证书路径，空则自签")
 	key := fs.String("key", "", "TLS 私钥路径")
 	auditPath := fs.String("audit", "audit.jsonl", "审计日志路径")
 	clientCA := fs.String("client-ca", "", "客户端证书 CA（要求 agent 持该 CA 签发的证书）")
 	allowFP := fs.String("allow-agent-fp", "", "允许的 agent 证书 SHA256 指纹，逗号分隔（固定指纹用）")
+	insecure := fs.Bool("insecure", false, "显式关闭安全兜底：允许空令牌、允许不校验客户端证书")
 	fs.Parse(args)
+	if *tokenFile != "" {
+		b, err := os.ReadFile(*tokenFile)
+		if err != nil {
+			logf("读令牌文件失败: %v", err)
+			os.Exit(1)
+		}
+		*token = strings.TrimSpace(string(b))
+	}
 
 	var allow []string
 	for _, x := range strings.Split(*allowFP, ",") {
@@ -471,7 +498,12 @@ func runServer(args []string) {
 		}
 	}
 	if *clientCA == "" && len(allow) == 0 {
-		logf("警告：未校验客户端证书，中间人拿到 token 就能冒充 agent。建议用 --allow-agent-fp 固定 agent 证书")
+		if !*insecure {
+			logf("拒绝启动：没配 --client-ca / --allow-agent-fp，接收端无法确认 agent 身份（中间人拿到 token 就能冒充）")
+			logf("要么用 --allow-agent-fp 固定 agent 证书指纹，要么显式加 --insecure 承担风险")
+			os.Exit(2)
+		}
+		logf("警告：已按 --insecure 跳过客户端证书校验")
 	}
 
 	pair, fp, err := loadOrCreateCert(*cert, *key, "publish-relay", false)
@@ -480,7 +512,11 @@ func runServer(args []string) {
 		os.Exit(1)
 	}
 	if *token == "" {
-		logf("警告：未设置 token，任何能连到控制端口的人都能发布端口")
+		if !*insecure {
+			logf("拒绝启动：没设置 token（用 --token-file 或 --token）")
+			os.Exit(2)
+		}
+		logf("警告：已按 --insecure 允许空 token，任何能连到控制端口的人都能发布端口")
 	}
 	sv := &server{
 		token:    *token,
@@ -489,7 +525,7 @@ func runServer(args []string) {
 		audit:    NewAudit(*auditPath),
 		sessions: map[string]*session{},
 	}
-	logf("publish server %s 启动", version)
+	logf("neiwang-ssh server %s 启动", version)
 	logf("控制端口 %s 公网端口段 %d-%d", *listen, *lo, *hi)
 	logf("证书指纹 SHA256: %s", fp)
 	logf("（agent 用 --pin %s 校验）", fp)
@@ -535,7 +571,7 @@ func writeState(path string, m map[string]any) {
 		return
 	}
 	b, _ := json.MarshalIndent(m, "", "  ")
-	os.WriteFile(path, b, 0o644)
+	os.WriteFile(path, b, 0o600)
 }
 
 type agent struct {
@@ -597,12 +633,11 @@ func (a *agent) runOnce(statePath string) error {
 	fmt.Fprintf(conn, "HELLO %s %d\n", a.token, a.wantPort)
 	rd := bufio.NewReader(conn)
 	conn.SetReadDeadline(time.Now().Add(15 * time.Second))
-	line, err := rd.ReadString('\n')
+	line, err := readLine(rd)
 	if err != nil {
 		return err
 	}
 	conn.SetReadDeadline(time.Time{})
-	line = strings.TrimSpace(line)
 	if !strings.HasPrefix(line, "OK ") {
 		return fmt.Errorf("注册被拒: %s", line)
 	}
@@ -615,11 +650,10 @@ func (a *agent) runOnce(statePath string) error {
 		"since": time.Now().Format("2006-01-02 15:04:05"),
 	})
 	for {
-		line, err := rd.ReadString('\n')
+		line, err := readLine(rd)
 		if err != nil {
 			return err
 		}
-		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "CONN ") {
 			go a.handleConn(strings.Fields(line)[1])
 		}
@@ -629,16 +663,35 @@ func (a *agent) runOnce(statePath string) error {
 func runAgent(args []string) {
 	fs := flag.NewFlagSet("agent", flag.ExitOnError)
 	relay := fs.String("relay", "127.0.0.1:7000", "接收端 host:port")
-	token := fs.String("token", "", "与 server 一致的令牌")
+	token := fs.String("token", "", "与 server 一致的令牌（会出现在 ps 里，建议改用 --token-file）")
+	tokenFile := fs.String("token-file", "", "令牌文件路径（0600），优先于 --token")
 	local := fs.String("local", "127.0.0.1:22", "本地要发布的地址")
 	port := fs.Int("port", 0, "想用的公网端口，0=自动")
-	pin := fs.String("pin", "", "服务端证书 SHA256 指纹，- 表示不校验")
+	pin := fs.String("pin", "", "服务端证书 SHA256 指纹（必填，没有就拒绝启动）")
 	acert := fs.String("cert", "", "客户端证书路径（配合接收端 --allow-agent-fp/--client-ca）")
 	akey := fs.String("key", "", "客户端私钥路径")
 	state := fs.String("state", "state.json", "状态文件路径")
 	auditPath := fs.String("audit", "", "客户端审计日志（可选）")
 	once := fs.Bool("once", false, "失败即退出，不自动重连")
+	insecure := fs.Bool("insecure", false, "显式关闭安全兜底：允许不校验服务端指纹")
 	fs.Parse(args)
+	if *tokenFile != "" {
+		b, err := os.ReadFile(*tokenFile)
+		if err != nil {
+			logf("读令牌文件失败: %v", err)
+			os.Exit(1)
+		}
+		*token = strings.TrimSpace(string(b))
+	}
+	if *pin == "" || *pin == "-" {
+		if !*insecure {
+			logf("拒绝启动：没给 --pin，无法确认对面是不是真的接收端（中间人可完整解密并拿走 token）")
+			logf("指纹在接收端日志里（grep 指纹 relayd.log），要么填 --pin，要么显式加 --insecure 承担风险")
+			os.Exit(2)
+		}
+		logf("警告：已按 --insecure 跳过服务端指纹校验")
+		*pin = "-"
+	}
 
 	var certs []tls.Certificate
 	if *acert != "" && *akey != "" {
@@ -649,8 +702,12 @@ func runAgent(args []string) {
 		}
 		certs = []tls.Certificate{cp}
 		logf("客户端证书指纹 SHA256: %s（接收端用 --allow-agent-fp %s 固定）", cfp, cfp)
+	} else if !*insecure {
+		logf("拒绝启动：没给 --cert/--key，接收端无法确认你的身份（只剩 token 一道门）")
+		logf("首次启动会自动生成，直接写 --cert agent.crt --key agent.key；确实要跳过请加 --insecure")
+		os.Exit(2)
 	} else {
-		logf("提示：未配置 --cert/--key，接收端无法确认你的身份，仅靠 token")
+		logf("警告：已按 --insecure 不带客户端证书")
 	}
 	a := &agent{relay: *relay, token: *token, local: *local, pin: *pin, certs: certs, audit: NewAudit(*auditPath)}
 	exitHook = func() { os.Remove(*state) } // TERM 时清掉 state，避免留下"幽灵端口"
@@ -843,7 +900,7 @@ func runStatus(args []string) {
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintf(os.Stderr, "publish %s\n用法: publish server|agent|bore|status [参数]\n", version)
+		fmt.Fprintf(os.Stderr, "neiwang-ssh %s\n用法: neiwang-ssh server|agent|bore|status [参数]\n", version)
 		os.Exit(2)
 	}
 	sig := make(chan os.Signal, 1)
