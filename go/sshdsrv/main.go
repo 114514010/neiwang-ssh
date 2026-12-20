@@ -170,9 +170,11 @@ func handleSession(ch ssh.Channel, reqs <-chan *ssh.Request, shell, username str
 		for req := range reqs {
 			switch req.Type {
 			case "pty-req":
-				req.Reply(true, nil)
+				// 没实现 PTY，就老实回 false，让客户端自己降级，别骗出个假 TTY
+				req.Reply(false, nil)
 			case "env":
-				req.Reply(true, nil)
+				// 环境变量也没实现（只塞了 SSHDSRV_USER），同样回 false
+				req.Reply(false, nil)
 			case "shell":
 				req.Reply(true, nil)
 				if !started {
