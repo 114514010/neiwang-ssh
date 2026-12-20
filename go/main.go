@@ -73,29 +73,38 @@ func fingerprint(cert *x509.Certificate) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func loadOrCreateCert(certPath, keyPath string) (tls.Certificate, string, error) {
+func loadOrCreateCert(certPath, keyPath, cn string, client bool) (tls.Certificate, string, error) {
 	if certPath != "" && keyPath != "" {
-		c, err := tls.LoadX509KeyPair(certPath, keyPath)
-		if err != nil {
-			return tls.Certificate{}, "", err
+		// 文件已存在就复用；不存在则往下走生成流程（首启自动落盘）
+		if _, e := os.Stat(certPath); e == nil {
+			if _, e2 := os.Stat(keyPath); e2 == nil {
+				c, err := tls.LoadX509KeyPair(certPath, keyPath)
+				if err != nil {
+					return tls.Certificate{}, "", err
+				}
+				leaf, _ := x509.ParseCertificate(c.Certificate[0])
+				return c, fingerprint(leaf), nil
+			}
 		}
-		leaf, _ := x509.ParseCertificate(c.Certificate[0])
-		return c, fingerprint(leaf), nil
 	}
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return tls.Certificate{}, "", err
 	}
+	extUse := x509.ExtKeyUsageServerAuth
+	if client {
+		extUse = x509.ExtKeyUsageClientAuth
+	}
 	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(time.Now().UnixNano()),
-		Subject:      pkix.Name{CommonName: "publish-relay"},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().AddDate(10, 0, 0),
-		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		DNSNames:     []string{"localhost"},
-		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
-		IsCA:         true,
+		SerialNumber:          big.NewInt(time.Now().UnixNano()),
+		Subject:               pkix.Name{CommonName: cn},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().AddDate(10, 0, 0),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{extUse},
+		DNSNames:              []string{"localhost"},
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
+		IsCA:                  true,
 		BasicConstraintsValid: true,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
@@ -116,8 +125,11 @@ func loadOrCreateCert(certPath, keyPath string) (tls.Certificate, string, error)
 	return pair, hex.EncodeToString(func() []byte { s := sha256.Sum256(der); return s[:] }()), nil
 }
 
-func clientTLS(pin string) *tls.Config {
+func clientTLS(pin string, certs []tls.Certificate) *tls.Config {
 	cfg := &tls.Config{InsecureSkipVerify: true}
+	if len(certs) > 0 {
+		cfg.Certificates = certs // 双向认证：把 agent 自己的证书交给接收端验
+	}
 	if pin != "" && pin != "-" {
 		cfg.VerifyPeerCertificate = func(raw [][]byte, _ [][]*x509.Certificate) error {
 			if len(raw) == 0 {
@@ -129,6 +141,47 @@ func clientTLS(pin string) *tls.Config {
 				return fmt.Errorf("指纹不匹配: 期望 %s 实际 %s", pin, got)
 			}
 			return nil
+		}
+	}
+	return cfg
+}
+
+// buildServerTLS 组装接收端 TLS：服务端出证书，同时要求 agent 出示客户端证书
+func buildServerTLS(pair tls.Certificate, clientCA string, allow []string) *tls.Config {
+	cfg := &tls.Config{Certificates: []tls.Certificate{pair}}
+	var pool *x509.CertPool
+	if clientCA != "" {
+		pem, err := os.ReadFile(clientCA)
+		if err != nil {
+			logf("读客户端 CA 失败: %v", err)
+			os.Exit(1)
+		}
+		pool = x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pem) {
+			logf("客户端 CA 里没有可用证书: %s", clientCA)
+			os.Exit(1)
+		}
+		cfg.ClientCAs = pool
+	}
+	switch {
+	case pool != nil:
+		cfg.ClientAuth = tls.RequireAndVerifyClientCert
+	case len(allow) > 0:
+		cfg.ClientAuth = tls.RequireAnyClientCert
+	}
+	if len(allow) > 0 {
+		cfg.VerifyPeerCertificate = func(raw [][]byte, _ [][]*x509.Certificate) error {
+			if len(raw) == 0 {
+				return fmt.Errorf("agent 未出示证书")
+			}
+			sum := sha256.Sum256(raw[0])
+			got := hex.EncodeToString(sum[:])
+			for _, a := range allow {
+				if a == got {
+					return nil
+				}
+			}
+			return fmt.Errorf("agent 证书不在白名单: %s", got)
 		}
 	}
 	return cfg
@@ -195,11 +248,11 @@ func (p *ports) free(port int) {
 }
 
 type server struct {
-	token   string
-	pools   *ports
-	tls     *tls.Config
-	audit   *Audit
-	mu      sync.Mutex
+	token    string
+	pools    *ports
+	tls      *tls.Config
+	audit    *Audit
+	mu       sync.Mutex
 	sessions map[string]*session
 }
 
@@ -351,7 +404,11 @@ func (sv *server) handleControl(c net.Conn) {
 }
 
 func (sv *server) handleData(c net.Conn) {
-	defer func() { if c != nil { c.Close() } }()
+	defer func() {
+		if c != nil {
+			c.Close()
+		}
+	}()
 	rd := bufio.NewReader(c)
 	c.SetReadDeadline(time.Now().Add(10 * time.Second))
 	line, err := rd.ReadString('\n')
@@ -403,9 +460,21 @@ func runServer(args []string) {
 	cert := fs.String("cert", "", "TLS 证书路径，空则自签")
 	key := fs.String("key", "", "TLS 私钥路径")
 	auditPath := fs.String("audit", "audit.jsonl", "审计日志路径")
+	clientCA := fs.String("client-ca", "", "客户端证书 CA（要求 agent 持该 CA 签发的证书）")
+	allowFP := fs.String("allow-agent-fp", "", "允许的 agent 证书 SHA256 指纹，逗号分隔（固定指纹用）")
 	fs.Parse(args)
 
-	pair, fp, err := loadOrCreateCert(*cert, *key)
+	var allow []string
+	for _, x := range strings.Split(*allowFP, ",") {
+		if x = strings.ToLower(strings.ReplaceAll(strings.TrimSpace(x), ":", "")); x != "" {
+			allow = append(allow, x)
+		}
+	}
+	if *clientCA == "" && len(allow) == 0 {
+		logf("警告：未校验客户端证书，中间人拿到 token 就能冒充 agent。建议用 --allow-agent-fp 固定 agent 证书")
+	}
+
+	pair, fp, err := loadOrCreateCert(*cert, *key, "publish-relay", false)
 	if err != nil {
 		logf("证书错误: %v", err)
 		os.Exit(1)
@@ -414,10 +483,10 @@ func runServer(args []string) {
 		logf("警告：未设置 token，任何能连到控制端口的人都能发布端口")
 	}
 	sv := &server{
-		token: *token,
-		pools: &ports{used: map[int]bool{}, lo: *lo, hi: *hi},
-		tls:   &tls.Config{Certificates: []tls.Certificate{pair}},
-		audit: NewAudit(*auditPath),
+		token:    *token,
+		pools:    &ports{used: map[int]bool{}, lo: *lo, hi: *hi},
+		tls:      buildServerTLS(pair, *clientCA, allow),
+		audit:    NewAudit(*auditPath),
 		sessions: map[string]*session{},
 	}
 	logf("publish server %s 启动", version)
@@ -474,6 +543,7 @@ type agent struct {
 	token    string
 	local    string
 	pin      string
+	certs    []tls.Certificate
 	wantPort int
 	audit    *Audit
 	mu       sync.Mutex
@@ -481,7 +551,7 @@ type agent struct {
 }
 
 func (a *agent) handleConn(cid string) {
-	up, err := tls.Dial("tcp", a.relay, clientTLS(a.pin))
+	up, err := tls.Dial("tcp", a.relay, clientTLS(a.pin, a.certs))
 	if err != nil {
 		logf("数据连接失败 %s: %v", cid, err)
 		return
@@ -496,7 +566,10 @@ func (a *agent) handleConn(cid string) {
 		up.Close()
 		return
 	}
-	a.mu.Lock(); a.live++; n := a.live; a.mu.Unlock()
+	a.mu.Lock()
+	a.live++
+	n := a.live
+	a.mu.Unlock()
 	start := time.Now()
 	var upB, downB int64
 	done := make(chan struct{}, 2)
@@ -504,14 +577,16 @@ func (a *agent) handleConn(cid string) {
 	go func() { copyCount(loc, up, &downB); loc.Close(); done <- struct{}{} }()
 	<-done
 	<-done
-	a.mu.Lock(); a.live--; a.mu.Unlock()
+	a.mu.Lock()
+	a.live--
+	a.mu.Unlock()
 	a.audit.Write(map[string]any{"ev": "conn", "id": cid, "up": upB, "down": downB,
 		"ms": time.Since(start).Milliseconds(), "live": n - 1})
 }
 
 // runOnce 返回错误表示需要重连
 func (a *agent) runOnce(statePath string) error {
-	conn, err := tls.Dial("tcp", a.relay, clientTLS(a.pin))
+	conn, err := tls.Dial("tcp", a.relay, clientTLS(a.pin, a.certs))
 	if err != nil {
 		return err
 	}
@@ -558,12 +633,26 @@ func runAgent(args []string) {
 	local := fs.String("local", "127.0.0.1:22", "本地要发布的地址")
 	port := fs.Int("port", 0, "想用的公网端口，0=自动")
 	pin := fs.String("pin", "", "服务端证书 SHA256 指纹，- 表示不校验")
+	acert := fs.String("cert", "", "客户端证书路径（配合接收端 --allow-agent-fp/--client-ca）")
+	akey := fs.String("key", "", "客户端私钥路径")
 	state := fs.String("state", "state.json", "状态文件路径")
 	auditPath := fs.String("audit", "", "客户端审计日志（可选）")
 	once := fs.Bool("once", false, "失败即退出，不自动重连")
 	fs.Parse(args)
 
-	a := &agent{relay: *relay, token: *token, local: *local, pin: *pin, audit: NewAudit(*auditPath)}
+	var certs []tls.Certificate
+	if *acert != "" && *akey != "" {
+		cp, cfp, err := loadOrCreateCert(*acert, *akey, "publish-agent", true)
+		if err != nil {
+			logf("客户端证书错误: %v", err)
+			os.Exit(1)
+		}
+		certs = []tls.Certificate{cp}
+		logf("客户端证书指纹 SHA256: %s（接收端用 --allow-agent-fp %s 固定）", cfp, cfp)
+	} else {
+		logf("提示：未配置 --cert/--key，接收端无法确认你的身份，仅靠 token")
+	}
+	a := &agent{relay: *relay, token: *token, local: *local, pin: *pin, certs: certs, audit: NewAudit(*auditPath)}
 	exitHook = func() { os.Remove(*state) } // TERM 时清掉 state，避免留下"幽灵端口"
 	a.wantPort = *port
 	backoff := time.Second
