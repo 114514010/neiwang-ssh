@@ -3,7 +3,9 @@
 set -u
 cd "$(dirname "$0")"
 [ -f publish.conf ] || { echo "没有 publish.conf：cp publish.conf.example publish.conf，填好再跑"; exit 1; }
-. ./publish.conf
+CONF=publish.conf
+[ -f "$CONF" ] || CONF=publish.conf.example
+. ./$CONF
 
 BIN=${BIN:-}
 if [ -z "$BIN" ]; then
@@ -24,8 +26,11 @@ rm -f "$PIDF"
 PINARG="--pin -"
 [ -n "${PIN:-}" ] && PINARG="--pin $PIN"
 
+CERTARG=""
+[ -n "${AGENT_CERT:-}" ] && CERTARG="--cert $AGENT_CERT --key ${AGENT_KEY:-agent.key}"
+
 setsid nohup "$BIN" agent --relay "$RELAY" --token "$TOKEN" --local "$LOCAL" \
-  --port "$WANT_PORT" --state "$STATE" --audit agent-audit.jsonl $PINARG >> "$LOG" 2>&1 &
+  --port "$WANT_PORT" --state "$STATE" --audit agent-audit.jsonl $PINARG $CERTARG >> "$LOG" 2>&1 &
 echo $! > "$PIDF"
 sleep 3
 if kill -0 "$(cat $PIDF)" 2>/dev/null; then

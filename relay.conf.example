@@ -7,3 +7,5 @@ AUDIT=audit.jsonl
 # 证书落到磁盘，重启后指纹不变（否则每次重启指纹都换，agent 得重新 pin）
 CERT=relay.crt
 KEY=relay.key
+# 只接受这个 SHA256 指纹的 agent 证书；agent 侧 --cert/--key 生成的证书指纹会打印在日志里
+ALLOW_FP=

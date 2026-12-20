@@ -1,6 +1,11 @@
 # 本机配置与运行产物，一律不入库
 publish.conf
 relay.conf
+relay.crt
+relay.key
+agent.crt
+agent.key
+sshd_hostkey
 state.json
 bore-state.json
 *.pid

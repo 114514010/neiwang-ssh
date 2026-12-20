@@ -3,27 +3,27 @@
 set -u
 cd "$(dirname "$0")"
 [ -f relay.conf ] || { echo "没有 relay.conf：cp relay.conf.example relay.conf，填好再跑"; exit 1; }
-. ./relay.conf
+CONF=relay.conf
+[ -f "$CONF" ] || CONF=relay.conf.example
+. ./$CONF
 BIN=${BIN:-}
 [ -z "$BIN" ] && case "$(uname -m)" in
   x86_64|amd64) BIN=./dist/publish-linux-amd64 ;;
   aarch64|arm64) BIN=./dist/publish-linux-arm64 ;;
 esac
-
 # 证书没有就用 openssl 现生成一份，这样重启后指纹不变
-# （不设 CERT/KEY 时程序每次自己现签，指纹每次都变，agent 又得重新 pin）
 if [ -n "${CERT:-}" ] && [ -n "${KEY:-}" ] && [ ! -f "$CERT" ]; then
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
     -keyout "$KEY" -out "$CERT" -days 3650 -subj "/CN=publish-relay" >/dev/null 2>&1 \
     && chmod 600 "$KEY" && echo "已生成长期证书 $CERT"
 fi
-
 PIDF=relayd.pid
 if [ -f "$PIDF" ] && kill -0 "$(cat $PIDF)" 2>/dev/null; then echo "已在运行 pid=$(cat $PIDF)"; exit 0; fi
 setsid nohup "$BIN" server --listen "${LISTEN:-:7000}" \
   --port-min "${PORT_MIN:-7100}" --port-max "${PORT_MAX:-7199}" \
   --token "${TOKEN:-}" --audit "${AUDIT:-audit.jsonl}" \
-  ${CERT:+--cert "$CERT"} ${KEY:+--key "$KEY"} >> relayd.log 2>&1 &
+  ${CERT:+--cert "$CERT"} ${KEY:+--key "$KEY"} \
+  ${ALLOW_FP:+--allow-agent-fp "$ALLOW_FP"} >> relayd.log 2>&1 &
 echo $! > "$PIDF"
 sleep 2
 if kill -0 "$(cat $PIDF)" 2>/dev/null; then
