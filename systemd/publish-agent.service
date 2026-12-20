@@ -1,20 +1,44 @@
 # 发送端（无公网 IP 的机器）：/etc/systemd/system/publish-agent.service
+# 装法见 README 第 6 节；/opt/neiwang-ssh/publish-env 必须 0600，且 TOKEN_FILE 指向 0600 文件
 [Unit]
-Description=publish agent (把本机 SSH 发布到公网)
+Description=neiwang-ssh agent (把本机 SSH 发布到公网)
 After=network-online.target ssh.service
 Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=/opt/publish
-EnvironmentFile=-/opt/publish/publish-env
-ExecStart=/opt/publish/publish-linux-amd64 agent --relay ${RELAY} --token ${TOKEN} --local ${LOCAL} --port ${WANT_PORT} --pin ${PIN} --state /var/lib/publish/state.json --audit /var/log/publish/agent-audit.jsonl
+User=publish
+Group=publish
+WorkingDirectory=/opt/neiwang-ssh
+# 不带前缀 -：配置文件缺失就直接失败，别让变量全空着跑下去
+EnvironmentFile=/opt/neiwang-ssh/publish-env
+# 启动前先校验 PIN / TOKEN_FILE，避免空变量把 argv 错位
+ExecStartPre=/opt/neiwang-ssh/preflight.sh agent
+# 一律用 --flag=值 的等号形式：变量为空时也不会把后面的参数吃掉（老版的 --pin 吞参问题）
+ExecStart=/opt/neiwang-ssh/publish-linux-amd64 agent \
+  --relay=${RELAY} --token-file=${TOKEN_FILE} \
+  --local=${LOCAL} --port=${WANT_PORT} \
+  --pin=${PIN} --cert=${AGENT_CERT} --key=${AGENT_KEY} \
+  --state=/var/lib/neiwang-ssh/state.json \
+  --audit=/var/log/neiwang-ssh/agent-audit.jsonl
 Restart=always
 RestartSec=3
-StateDirectory=publish
-LogsDirectory=publish
+StateDirectory=neiwang-ssh
+LogsDirectory=neiwang-ssh
+
+# 加固
 NoNewPrivileges=yes
 PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryMax=512M
 LimitNOFILE=65535
 
 [Install]

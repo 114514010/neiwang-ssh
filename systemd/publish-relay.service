@@ -1,21 +1,41 @@
 # 接收端（有公网 IP 的机器）：/etc/systemd/system/publish-relay.service
+# 必须配 ALLOW_AGENT_FP 或 CLIENT_CA，否则二进制自己 exit 2
 [Unit]
-Description=publish relay (SSH 反向发布服务端)
+Description=neiwang-ssh relay (SSH 反向发布服务端)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=/opt/publish
-EnvironmentFile=-/opt/publish/relay-env
-ExecStart=/opt/publish/publish-linux-amd64 server --listen ${LISTEN} --port-min ${PORT_MIN} --port-max ${PORT_MAX} --token ${TOKEN} --audit /var/log/publish/audit.jsonl
+User=publish
+Group=publish
+WorkingDirectory=/opt/neiwang-ssh
+EnvironmentFile=/opt/neiwang-ssh/relay-env
+ExecStartPre=/opt/neiwang-ssh/preflight.sh relay
+# 等号形式：ALLOW_AGENT_FP / CLIENT_CA 为空也不会错位（二进制再自己判空并 exit 2）
+ExecStart=/opt/neiwang-ssh/publish-linux-amd64 server \
+  --listen=${LISTEN} --port-min=${PORT_MIN} --port-max=${PORT_MAX} \
+  --token-file=${TOKEN_FILE} --audit=/var/log/neiwang-ssh/audit.jsonl \
+  --cert=${CERT} --key=${KEY} \
+  --allow-agent-fp=${ALLOW_AGENT_FP} --client-ca=${CLIENT_CA}
 Restart=always
 RestartSec=2
-User=root
+StateDirectory=neiwang-ssh
+LogsDirectory=neiwang-ssh
+
+# 加固
 NoNewPrivileges=yes
 PrivateTmp=yes
-ProtectSystem=full
-ProtectHome=read-only
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryMax=512M
 LimitNOFILE=65535
 
 [Install]

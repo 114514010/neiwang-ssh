@@ -1,4 +1,10 @@
+# /opt/neiwang-ssh/relay-env —— 装好后 chmod 600，属主 publish
 LISTEN=:7000
 PORT_MIN=7100
 PORT_MAX=7199
-TOKEN=换成你的随机令牌
+TOKEN_FILE=/opt/neiwang-ssh/token
+CERT=/opt/neiwang-ssh/relay.crt
+KEY=/opt/neiwang-ssh/relay.key
+# 二选一（或都填）：agent 证书指纹白名单 / 签发客户端证书的 CA
+ALLOW_AGENT_FP=agent证书指纹占位
+CLIENT_CA=

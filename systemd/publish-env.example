@@ -1,6 +1,10 @@
-# 填好 TOKEN 和 PIN（PIN 是接收端启动时打印的指纹，只存在这台机器上）
+# /opt/neiwang-ssh/publish-env —— 装好后 chmod 600，属主 publish
+# 这里不要写明文令牌：TOKEN_FILE 指向一个 0600 文件，内容就是令牌本身
 RELAY=你的服务器地址:7000
-TOKEN=换成你的随机令牌
+TOKEN_FILE=/opt/neiwang-ssh/token
 LOCAL=127.0.0.1:22
 WANT_PORT=0
-PIN=
+# 服务端日志里「证书指纹 SHA256: ...」那一行，不能留空
+PIN=服务端证书指纹占位
+AGENT_CERT=/opt/neiwang-ssh/agent.crt
+AGENT_KEY=/opt/neiwang-ssh/agent.key
