@@ -1,0 +1,29 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+      - name: vet
+        run: cd go && go vet ./...
+      - name: build
+        run: make linux arm64
+      - name: govulncheck
+        run: |
+          cd go && go install golang.org/x/vuln/cmd/govulncheck@latest
+          "$(go env GOPATH)/bin/govulncheck" ./...
+      - name: 静态二进制检查
+        run: |
+          ldd dist/publish-linux-amd64 2>&1 | grep -q "not a dynamic executable"
+          file dist/publish-linux-arm64 | grep -q aarch64
+      - name: 产物哈希
+        run: cd dist && sha256sum publish-linux-* sshdsrv-linux-*

@@ -1,24 +1,36 @@
-# 变更记录
+# 更新记录
 
-## v1.1.0 （2026-12-20）
+## v1.2.0（2026-12-20）
 
-第三方安全审计（`审计-neiwang-ssh.md`）指出的高危项收敛，并统一模块名。
+修第三方审计第三轮指出的问题，并补上 v1.1.0 遗留的两条（`stop.sh` 误报、sshdsrv 握手）。
 
-| 编号 | 问题 | 处理 |
-|---|---|---|
-| N-1 | `start.sh` 默认 `--pin -`，等于不校验服务端 | 程序层：`--pin` 为空直接 `os.Exit(2)`；脚本层：PIN 没填不启动 |
-| N-2 | token 走 argv，`ps` 可见 | 新增 `--token-file`，脚本把 token 写进 0600 的 `.token` 再传路径 |
-| N-3 | 数据连接无自身凭据；未配客户端证书时可裸连 | 接收端没 `--allow-agent-fp`/`--client-ca` 时直接拒绝启动 |
-| N-4 | token 非常量时间比较 | 改 `crypto/subtle.ConstantTimeCompare` |
-| N-5 | 控制通道读行无长度上限 | `readLine` 上限 4096，超长断开 |
-| N-6 | `send` 与 `close(out)` 有 panic 竞态 | `send` 加 `recover` 兜底 |
-| N-7 | sshdsrv 对 `pty-req`/`env` 假应答 true | 如实回 `false`，客户端自己降级 |
-| N-8 | sshdsrv 握手无超时 | 未做（当前只绑 127.0.0.1；开放监听前会补） |
-| N-9 | 审计/状态文件 0644 | 改 0600 |
-| - | 逃生口 | 新增 `--insecure`，跳过校验时持续告警，不再静默 |
+**运维侧（NW-3，这条不修真装不起来）**
 
-模块名 `publish` → `neiwang-ssh`，与仓库名统一；二进制名保持 `publish-linux-*` 不变（脚本、systemd 单元都按这个名找）。
+- 重写 `systemd/publish-agent.service`、`publish-relay.service`：令牌改走 `--token-file`，不再出现在 argv / `/proc/<pid>/environ` 之外的可见处；参数一律 `--flag=值` 等号形式，变量为空也不会把后面的参数吃掉；`EnvironmentFile` 去掉 `-` 前缀，缺文件直接失败；`ExecStartPre` 跑 `preflight.sh` 校验 `PIN`、`TOKEN_FILE`（必须 0600）、agent 证书与白名单。
+- 新增 `preflight.sh`：`PIN` 空、令牌文件不是 0600、`ALLOW_AGENT_FP`/`CLIENT_CA` 都空，启动前直接打回。
+- `systemd/*-env.example` 改为新变量（`TOKEN_FILE`/`PIN`/`AGENT_CERT`/`CERT`/`ALLOW_AGENT_FP`/`CLIENT_CA`），并写明 `chmod 600`。安装目录统一到 `/opt/neiwang-ssh`。
+- `stop.sh` / `status.sh` 改用 `pgrep -f 'publish-linux-(amd64|arm64) agent'` 精确匹配，不再信任 `setsid` 后的 `$!`（老版本可能报“已停止”而隧道仍在公网挂着）；`start.sh` 启动后也用 `pgrep` 复核并写入真实 pid。
+- `connect.sh` 改用 `status --json` 取端口，不再 `grep` 输出里的第一个数字。
+- `start-bore.sh` 强制要求 `PIN`（bore.pub 是第三方中继，不校验就是天然中间人），pid/状态/日志文件名带本地端口后缀。
 
-## v1.0.0 （2026-12-20）
+**协议与代码**
 
-首个版本：双向证书认证（agent 固定服务端指纹 + 接收端固定 agent 证书白名单 + token）、审计日志、bore 兼容、`sshdsrv` 无 root SSH 服务端。
+- **NW-4** 数据连接带凭据：`DATA <token> <cid>`，服务端常量时间校验；之前只认 cid，`--insecure` 下任何人都能顶替待配对的访客连接。
+- **NW-5** 同一 cid 的第二条数据连接直接拒绝（记 `data-dup`），不再顶掉正在用的那条；会话断开时统一关闭并清空 `pending`，消掉 fd 泄漏。
+- **NW-6** 访客端口加配额：单端口 128 并发、单来源 IP 16 并发，超限立即断开并记 `busy` 审计。
+- **NW-7** token/数据连接失败日志按来源限流（5 秒一桶，附“同键另有 N 次”），公网撞库刷不满日志。
+- **N-13** `status` 支持 `--json`，输出 `running/relay_host/public_port/local/pid/since`。
+- sshdsrv：握手加 30 秒 deadline，成功握手后清空；并发上限 64（N-11）。
+- `window-change` 改回 `false`，`pty-req`/`env` 保持 `false`（没实现就别骗客户端）。
+
+**验收**
+
+`./test-publish.sh` 15 项全 PASS；另外单独验了单 IP 24 并发只放行 16 条、无令牌 `DATA` 被断开、`status --json` 端口正确。产物哈希见 `artifacts/v1.2.0/SHA256SUMS`。
+
+## v1.1.0（2026-12-20）
+
+按第二轮审计修：`--pin` 为空拒绝启动、`--token-file`、`subtle.ConstantTimeCompare`、控制帧 4 KB 上限、`send()` 加 `recover`、审计/状态文件 0600、`--insecure` 显式逃生口、双向 mTLS（`--cert/--key` + `--allow-agent-fp`/`--client-ca`）、`sshdsrv` 的 `pty-req`/`env` 回 `false`。模块名由 `publish` 统一为 `neiwang-ssh`。
+
+## v1.0.0（2026-12-19）
+
+首个可用版本：控制通道 TLS + 指纹固定、token 注册、公网端口池、访问审计、bore 兼容、无 root 的 `sshdsrv`。

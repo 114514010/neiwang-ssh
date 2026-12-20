@@ -1,0 +1,32 @@
+版本: 1.2.0
+构建时间: 2026-12-20 18:42 (+08:00)
+Go: go1.23.0 linux/amd64（GOTOOLCHAIN=local）
+构建命令:
+  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o ../dist/publish-linux-amd64 .
+  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o ../dist/sshdsrv-linux-amd64 ./sshdsrv
+  （arm64 同理，GOARCH=arm64）
+
+产物:
+  publish-linux-amd64   发送端/接收端，静态链接
+  publish-linux-arm64   同上，aarch64（平板/树莓派）
+  sshdsrv-linux-amd64   无 root 的 SSH 服务端
+  sshdsrv-linux-arm64   同上，aarch64
+
+本次版本修的问题（对应审计第三轮）:
+  NW-3 systemd 单元与二进制默认值脱节 → 重写单元 + preflight.sh + 等号传参 + 令牌文件
+  NW-4 DATA 数据连接无独立凭据 → 改成 DATA <token> <cid>，常量时间校验
+  NW-5 顶替旧连接不 Close / pending 泄漏 → 拒绝重复 cid，会话结束统一关闭 pending
+  NW-6 访客端口无限流 → 单端口 128 并发上限 + 单 IP 16 并发上限，超限记 busy
+  NW-7 token 失败日志可被刷 → 按来源限流打印（同键另有 N 次）
+  另: sshdsrv 握手加 30s deadline 与 64 并发上限（N-11）；status --json（N-13）
+  另: stop.sh/status.sh 改 pgrep 精确匹配（N-3，误报"已停止"）
+
+验收（./test-publish.sh，15 项全 PASS）:
+  TLS 中继登录 OK_V12、5MB md5 一致、10 并发 10/10
+  错误 token 被拒、错误指纹被拒、第二实例 7101
+  status --json 端口正确、无令牌 DATA 被断开
+  单 IP 24 并发只放行 16 条（busy 审计 8 条）
+  停发送端端口 2 秒内释放、重启后可登录
+  ldd 报 not a dynamic executable
+
+二进制不入 git（只放哈希）。要文件：自己 make，或按 SHA256SUMS 校验从 Release 下载。

@@ -1,66 +1,59 @@
-# 双向认证与无 root 服务端
+# 双向认证与无 root 的 sshdsrv
 
-## 1. 为什么要双向认证
+## 1. 为什么要双向
 
-单向 TLS 只解决「agent 认服务端」，防不住中间人冒充 agent 去接收端注册端口——只要它偷到了 token。
-所以现在两端都要验对方：
+单向只校验服务端，中间人能冒充接收端：agent 连上假服务端 → 指纹“没校验”或能对上某张合法证书 → 控制通道被解密 → token 被拿走 → 之后随便注册端口、劫持访客连接。
 
-| 方向 | 谁验谁 | 拿什么验 | 参数 |
-|---|---|---|---|
-| agent → 接收端 | agent 验服务端证书 | 固定的 SHA256 指纹 | agent `--pin` |
-| 接收端 → agent | 接收端验客户端证书 | 指纹白名单或 CA | server `--allow-agent-fp` / `--client-ca` |
+所以两端都要凭证：
 
-token 退化成第三道门，不再是唯一凭证。三道都过才给公网端口。
+| 方向 | 谁验谁 | 参数 |
+| --- | --- | --- |
+| 服务端 → 客户端 | agent 验接收端证书指纹 | agent `--pin <sha256>` |
+| 客户端 → 服务端 | 接收端验 agent 证书 | 接收端 `--allow-agent-fp <指纹>` 或 `--client-ca <ca.pem>` |
+| 应用层 | 接收端验 token | 两端 `--token-file`，常量时间比较 |
+| 数据面 | 接收端验 token | 数据首帧 `DATA <token> <cid>` |
 
-### 一个循环：
+- 指纹/CA 缺失、token 缺失，接收端直接 `exit 2`；agent 缺 `--pin` 或缺 `--cert/--key` 同样 `exit 2`。
+- 真要用不校验的模式，得显式加 `--insecure`，日志会持续告警，systemd 里由 `preflight.sh` 拦一道。
+- 证书首次启动自动生成并落盘（`relay.crt/key`、`agent.crt/key`），重启复用，指纹不变。
+
+## 2. 数据面
+
+数据连接和访客连接共用控制端口，靠首帧区分：
+
+```
+agent → server:  DATA <token> <cid>
+```
+
+服务端按 cid 找挂起访客连接配对。同一个 cid 的第二条 `DATA` 会被拒绝（记 `data-dup`），正在用的那条不会被顶掉。
+
+## 3. 配额
+
+| 项 | 上限 | 超限行为 |
+| --- | --- | --- |
+| 单公网端口并发访客 | 128 | 断开 + `busy` 审计（`why=port-full`） |
+| 单来源 IP 并发 | 16 | 断开 + `busy` 审计（`why=ip-full`） |
+| 控制帧长度 | 4096 B | 断开 |
+| sshdsrv 并发连接 | 64 | 立即断开 |
+| sshdsrv 握手 | 30 s | 超时断开 |
+
+## 4. sshdsrv（没有 root 也能起 SSH）
+
+`openssh` 的 `sshd` 要求 euid=0，容器/平板上往往又装不了。`sshdsrv` 用 `golang.org/x/crypto/ssh` 实现最小可用服务端：
+
+- 只认 `~/.ssh/authorized_keys`（可用 `--authorized-keys` 指定），公钥比对走 `ssh.PublicKey.Marshal()` 全等。
+- 主机密钥落盘（默认 `sshd_hostkey`），重启指纹不变；没有就自动生成 ed25519。
+- 监听高位端口（默认 `127.0.0.1:2222`），普通用户直接可跑。
+- 没实现 PTY 和环境变量：`pty-req`、`env`、`window-change` 如实回 `false`，客户端自己降级，不会骗出个假 TTY。
+- 回 `exit-status`，命令返回码能透传到 ssh 客户端。
 
 ```bash
-# ① 接收端先起，把服务端证书指纹抄下来（日志里会打印）
-./relay-start.sh
-
-# ② agent 首次启动会自己生成客户端证书，并把指纹打出来
-./start.sh
-# 2026-xx-xx 客户端证书指纹 SHA256: <AGENT_FP>（接收端用 --allow-agent-fp <AGENT_FP> 固定）
-
-# ③ 把 <AGENT_FP> 写进 relay.conf 的 ALLOW_FP，同时把服务端指纹写进 publish.conf 的 PIN
-# ④ 两端各重启一次，之后任何一端换了证书都会立刻被另一端拒绝
+./dist/sshdsrv-linux-amd64 --listen 127.0.0.1:2222 --hostkey sshd_hostkey --allow-user user
 ```
 
-验证做法（两条都应该失败）：
+## 5. systemd 部署要点
 
-```bash
-./dist/publish-linux-amd64 agent --relay <relay>:7000 --token x --local 127.0.0.1:22 --once --state /tmp/a.json
-# remote error: tls: certificate required     ← 没证书
-./dist/publish-linux-amd64 agent ... --cert /tmp/other.crt --key /tmp/other.key
-# remote error: tls: bad certificate          ← 证书不在白名单
-```
-
-## 2. sshdsrv：不用 root 也能有个 SSH 服务端
-
-openssh 的 `sshd` 要求 euid=0，没 root 的机器（容器、共享机、公司笔记本）起不来。
-`sshdsrv` 是纯 Go 写的用户态 SSH 服务端，普通用户身份就能跑，适合当穿透的「本地目标」。
-
-```bash
-./dist/sshdsrv-linux-amd64 --listen 127.0.0.1:2222 --allow-user $(id -un)
-# 主机密钥指纹 SHA256: ...
-# 已加载 1 把授权公钥，来自 ~/.ssh/authorized_keys
-# sshdsrv 监听 127.0.0.1:2222，非特权运行 uid=1000
-
-ssh -p 2222 $(id -un)@127.0.0.1 'uname -a'
-```
-
-要点：
-
-- 认证只用 `authorized_keys` 里的公钥，不碰 PAM、不碰密码、不读 `/etc/shadow`。
-- 主机密钥落在 `--hostkey`，重启后指纹不变（否则每次重启客户端都要重收指纹）。
-- 端口必须 >=1024（这是内核限制，不是程序限制）。
-- 支持 `exec`（`ssh host 'cmd'`）与交互 shell；没做 PTY，所以 `vim`、`top` 这类全屏程序不要指望。
-- 要真 PTY 就在前面套 openssh（有 root 时）或换 `ptyless` 方案，本项目不引额外依赖。
-
-## 3. 组合起来
-
-```
-访客 ssh -p 7100 → 接收端公网端口 → TLS(双向证书) → agent → 127.0.0.1:2222 (sshdsrv，非 root)
-```
-
-实测：`ssh -p 7100 user@127.0.0.1 'echo TUNNEL_SSH_OK'` → `TUNNEL_SSH_OK`。
+- `EnvironmentFile` 不带 `-`：缺文件要报错，别让变量全空。
+- `ExecStartPre=preflight.sh agent|relay`：`PIN` 空、`TOKEN_FILE` 非 0600、白名单为空在这里打回。
+- 参数用 `--flag=值` 等号形式：变量为空也不会把下一个参数吃掉。
+- 令牌只走 `--token-file`，不进 argv。

@@ -1,24 +1,36 @@
-# 两个二进制都静态链接，拷到任何 linux 上就能跑
-GO      ?= go
+# neiwang-ssh 构建
+GO ?= go
+export GOTOOLCHAIN ?= local
+VERSION := 1.2.0
+LDFLAGS := -s -w
+DIST := dist
 
-all: linux
+.PHONY: all linux arm64 mac test vet fmt clean vuln
+
+all: linux arm64
 
 linux:
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build -trimpath -ldflags "-s -w" -o dist/publish-linux-amd64 ./go
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build -trimpath -ldflags "-s -w" -o dist/sshdsrv-linux-amd64 ./go/sshdsrv
+	cd go && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o ../$(DIST)/publish-linux-amd64 .
+	cd go && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o ../$(DIST)/sshdsrv-linux-amd64 ./sshdsrv
 
 arm64:
-	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build -trimpath -ldflags "-s -w" -o dist/publish-linux-arm64 ./go
-	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build -trimpath -ldflags "-s -w" -o dist/sshdsrv-linux-arm64 ./go/sshdsrv
+	cd go && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o ../$(DIST)/publish-linux-arm64 .
+	cd go && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o ../$(DIST)/sshdsrv-linux-arm64 ./sshdsrv
 
 mac:
-	$(GO) build -trimpath -ldflags "-s -w" -o dist/publish-darwin-amd64 ./go
-	$(GO) build -trimpath -ldflags "-s -w" -o dist/sshdsrv-darwin-amd64 ./go/sshdsrv
+	cd go && GOOS=darwin GOARCH=arm64 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o ../$(DIST)/publish-darwin-arm64 .
 
-test:
+vet:
 	cd go && $(GO) vet ./...
 
-clean:
-	rm -rf dist
+test: vet
+	./test-publish.sh
 
-.PHONY: all linux arm64 mac test clean
+fmt:
+	cd go && $(GO) fmt ./...
+
+vuln:
+	cd go && $(GO) run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+clean:
+	rm -rf $(DIST)
