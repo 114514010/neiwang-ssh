@@ -1,0 +1,21 @@
+版本 v1.1.0
+构建时间 2026-12-20 17:50 (+08:00)
+构建环境 linux/amd64，go1.23.0，CGO_ENABLED=0（静态链接）
+交叉编译 arm64 同参数，GOARCH=arm64
+模块名 neiwang-ssh（与原仓库名统一）
+
+相比 v1.0.0 的变更（对应第三方审计 N-1…N-9）
+  N-1  --pin 为空直接拒绝启动；脚本层面 PIN 没填也不跑
+  N-2  token 改走 --token-file（0600），不再出现在 argv / ps
+  N-3  接收端没配 --allow-agent-fp/--client-ca 时拒绝启动
+  N-4  token 比较改 subtle.ConstantTimeCompare
+  N-5  控制帧单行上限 4096，超长直接断开
+  N-6  session.send 加 recover，抹掉 send on closed channel 的 panic 窗口
+  N-7  sshdsrv 对 pty-req / env 如实回 false
+  N-9  审计与状态文件 0644 → 0600
+  另：新增 --insecure 逃生口，所有跳过校验的行为都会持续告警
+
+验收（本次构建实测）
+  经隧道 ssh 登录返回 OK_V11
+  空 pin / 缺白名单 / 错 token / 无客户端证书 / 伪造客户端证书 / 错指纹 六种均被拒
+  sshdsrv 非 root（uid=1234）运行，exec 正常，-tt 请求 PTY 不再假成功

@@ -1,4 +1,4 @@
-module publish
+module neiwang-ssh
 
 go 1.23.0
 
