@@ -2,7 +2,9 @@
 # 发布链路验收：需要本机 sshd 跑在 LOCAL 端口（默认 127.0.0.1:2222）
 set -u
 cd "$(dirname "$0")"
-[ -f relay.conf ] && . ./relay.conf || . ./relay.conf.example
+. ./conf.sh
+if [ -f relay.conf ]; then RELAYCONF=relay.conf; else RELAYCONF=relay.conf.example; fi
+conf_load "$RELAYCONF" LISTEN
 # 私钥：优先 SSH_KEY（别用 KEY，relay.conf 里 KEY= 是服务端私钥），其次 id_ed25519，再退到 pad_ed25519
 K=${SSH_KEY:-}
 if [ -z "$K" ]; then
@@ -73,7 +75,7 @@ P2=$(pport /tmp/gp_s2.json)
 P2PID=$(python3 -c "import json;print(json.load(open('/tmp/gp_s2.json'))['pid'])" 2>/dev/null || echo 0)
 [ "$P2PID" != "0" ] && kill "$P2PID" 2>/dev/null
 sleep 2
-echo "   （杀掉后该端口监听数: $(ss -lnt | grep -c ":$P2"))"
+echo "   （杀掉后该端口监听数: $(ss -lnt | grep -c ":$P2")"
 
 echo "== 9 审计日志完整性 =="
 R=$(python3 - <<'PY'
