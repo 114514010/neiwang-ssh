@@ -6,7 +6,8 @@ cd "$(dirname "$0")"
 [ -f publish.conf ] || { echo "没有 publish.conf：cp publish.conf.example publish.conf，填好再跑"; exit 1; }
 CONF=publish.conf
 [ -f "$CONF" ] || CONF=publish.conf.example
-. ./$CONF
+. ./conf.sh
+conf_load "$CONF" LOCAL PIN BIN
 if [ -z "${PIN:-}" ] || [ "$PIN" = "-" ]; then
   echo "拒绝启动：走 bore.pub 第三方中继时必须能校验服务端指纹（publish.conf 的 PIN 不能为空）"
   exit 1

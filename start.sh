@@ -5,7 +5,9 @@ cd "$(dirname "$0")"
 [ -f publish.conf ] || { echo "没有 publish.conf：cp publish.conf.example publish.conf，填好再跑"; exit 1; }
 CONF=publish.conf
 [ -f "$CONF" ] || CONF=publish.conf.example
-. ./$CONF
+# 不 source 配置：只按 KEY=VALUE 读，配置写坏也执行不了命令（N-14）
+. ./conf.sh
+conf_load "$CONF" RELAY TOKEN TOKEN_FILE LOCAL WANT_PORT STATE LOG PIN AGENT_CERT AGENT_KEY INSECURE BIN
 
 BIN=${BIN:-}
 if [ -z "$BIN" ]; then

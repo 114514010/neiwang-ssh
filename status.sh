@@ -5,7 +5,8 @@ cd "$(dirname "$0")"
 [ -f publish.conf ] || { echo "没有 publish.conf：cp publish.conf.example publish.conf，填好再跑"; exit 1; }
 CONF=publish.conf
 [ -f "$CONF" ] || CONF=publish.conf.example
-. ./$CONF
+. ./conf.sh
+conf_load "$CONF" STATE LOG BIN
 BIN=${BIN:-}
 [ -z "$BIN" ] && case "$(uname -m)" in
   x86_64|amd64) BIN=./dist/publish-linux-amd64 ;;

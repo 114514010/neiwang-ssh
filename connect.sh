@@ -5,7 +5,8 @@ cd "$(dirname "$0")"
 [ -f publish.conf ] || { echo "没有 publish.conf：cp publish.conf.example publish.conf，填好再跑"; exit 1; }
 CONF=publish.conf
 [ -f "$CONF" ] || CONF=publish.conf.example
-. ./$CONF
+. ./conf.sh
+conf_load "$CONF" RELAY STATE
 BIN=./dist/publish-linux-amd64
 [ "$(uname -m)" = "aarch64" ] && BIN=./dist/publish-linux-arm64
 PORT=$("$BIN" status "$STATE" --json 2>/dev/null | sed -n 's/.*"public_port":\([0-9][0-9]*\).*/\1/p')
