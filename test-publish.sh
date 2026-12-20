@@ -3,7 +3,14 @@
 set -u
 cd "$(dirname "$0")"
 [ -f relay.conf ] && . ./relay.conf || . ./relay.conf.example
-K=${KEY:-$HOME/.ssh/id_ed25519}
+# 私钥：优先 SSH_KEY（别用 KEY，relay.conf 里 KEY= 是服务端私钥），其次 id_ed25519，再退到 pad_ed25519
+K=${SSH_KEY:-}
+if [ -z "$K" ]; then
+  for c in "$HOME/.ssh/id_ed25519" "$HOME/.ssh/pad_ed25519"; do
+    [ -e "$c" ] && K=$c && break
+  done
+fi
+K=${K:-$HOME/.ssh/id_ed25519}
 BIN=./dist/publish-linux-amd64
 PASS=0; FAIL=0
 ok(){ PASS=$((PASS+1)); echo "  [PASS] $1"; }
@@ -46,24 +53,27 @@ wait
 chk "成功数" "$(wc -l < /tmp/gp_cc 2>/dev/null || echo 0)" "10"
 
 echo "== 6 错误 token 必须被拒 =="
-R=$(timeout 8 "$BIN" agent --relay 127.0.0.1:"$EP" --token WRONG --local "$LSH" --pin - --once 2>&1 | tail -1)
+REALPIN=$(grep '^PIN=' publish.conf 2>/dev/null | cut -d= -f2)
+R=$(timeout 8 "$BIN" agent --relay 127.0.0.1:"$EP" --token WRONG --local "$LSH" --pin "${REALPIN:-}" --cert agent.crt --key agent.key --once 2>&1 | tail -1)
 case "$R" in *"注册被拒"*) ok "错误 token 被拒";; *) ng "token 校验" "$R";; esac
 
 echo "== 7 错误证书指纹必须被拒 =="
-WRONGPIN=$(printf "0%.0s" $(seq 1 64))   # 全 0 的假指纹，只用于验证校验逻辑会拒绝
-R=$(timeout 8 "$BIN" agent --relay 127.0.0.1:"$EP" --token "$TOKEN" --local "$LSH" --pin "$WRONGPIN" --once 2>&1 | tail -3 | tr '\n' ' ')
+# 把真实指纹的首位改掉得到"错指纹"，避免仓库里出现假指纹常量被扫描器反复误报
+case "${REALPIN:0:1}" in 0) W=1;; *) W=0;; esac
+WRONGPIN="$W${REALPIN:1}"
+R=$(timeout 8 "$BIN" agent --relay 127.0.0.1:"$EP" --token-file .token --local "$LSH" --pin "$WRONGPIN" --cert agent.crt --key agent.key --once 2>&1 | tail -3 | tr '\n' ' ')
 case "$R" in *"指纹不匹配"*) ok "错误指纹被拒";; *) ng "证书固定" "$R";; esac
 
 echo "== 8 第二实例拿不同端口 =="
 PINV=$(grep '^PIN=' publish.conf 2>/dev/null | cut -d= -f2)
-("$BIN" agent --relay 127.0.0.1:"$EP" --token "$TOKEN" --local "$LSH" --pin "${PINV:--}" --state /tmp/gp_s2.json >/tmp/gp_s2.log 2>&1 &)
+("$BIN" agent --relay 127.0.0.1:"$EP" --token-file .token --local "$LSH" --pin "$PINV" --cert agent.crt --key agent.key --state /tmp/gp_s2.json >/tmp/gp_s2.log 2>&1 &)
 sleep 3
 P2=$(pport /tmp/gp_s2.json)
 [ "$P2" != "0" ] && [ "$P2" != "$PP" ] && ok "第二实例 $P2（主 $PP）" || ng "多实例" "P2=$P2"
 P2PID=$(python3 -c "import json;print(json.load(open('/tmp/gp_s2.json'))['pid'])" 2>/dev/null || echo 0)
 [ "$P2PID" != "0" ] && kill "$P2PID" 2>/dev/null
 sleep 2
-echo "   （杀掉后该端口监听数: $(ss -lnt | grep -c ":$P2"))"
+echo "   （杀掉后该端口监听数: $(ss -lnt | grep -c ":$P2")"
 
 echo "== 9 审计日志完整性 =="
 R=$(python3 - <<'PY'
@@ -86,6 +96,24 @@ try:
 except FileNotFoundError: pass
 print("       事件数 register/open/close = %d/%d/%d"%(c['register'],c['open'],c['close']))
 PY
+
+echo "== 9b 状态 JSON 可机器读 =="
+PJ=$("$BIN" status state.json --json 2>/dev/null | sed -n 's/.*"public_port":\([0-9][0-9]*\).*/\1/p')
+chk "status --json 端口" "$PJ" "$PP"
+
+echo "== 9c 数据连接不带令牌必须被拒 =="
+R=$(python3 - <<PY
+import ssl,socket
+ctx=ssl.create_default_context(); ctx.check_hostname=False; ctx.verify_mode=ssl.CERT_NONE
+ctx.load_cert_chain('agent.crt','agent.key')
+s=ctx.wrap_socket(socket.create_connection(('127.0.0.1',$EP)),server_hostname='localhost')
+s.sendall(b"DATA deadbeef-123456789\n"); s.settimeout(5)
+try: d=s.recv(64)
+except Exception: d=b''
+print("CLOSED" if d==b'' else "OPEN")
+PY
+)
+chk "无令牌 DATA 被断开" "$R" "CLOSED"
 
 echo "== 10 静态二进制 =="
 ldd "$BIN" 2>&1 | grep -q "not a dynamic executable" && ok "amd64 静态链接" || ng "静态链接" "$(ldd "$BIN" 2>&1|head -1)"

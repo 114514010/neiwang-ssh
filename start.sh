@@ -23,7 +23,7 @@ if [ -f "$PIDF" ] && kill -0 "$(cat $PIDF)" 2>/dev/null; then
 fi
 rm -f "$PIDF"
 
-# 指纹必填：空着就等于不校验，中间人可完整解密控制通道并拿走 token
+# 指纹必填：空着就等于不校验，中间人可完整解密并拿走 token
 if [ -z "${PIN:-}" ]; then
   echo "拒绝启动：publish.conf 里 PIN 为空。指纹在接收端日志里（grep 指纹 relayd.log）"
   echo "确实要跳过校验，请把 PIN 写成 - 并加 INSECURE=1"
@@ -49,12 +49,15 @@ INSARG=""
 
 setsid nohup "$BIN" agent --relay "$RELAY" $TOKENARG --local "$LOCAL" \
   --port "$WANT_PORT" --state "$STATE" --audit agent-audit.jsonl $PINARG $CERTARG $INSARG >> "$LOG" 2>&1 &
-echo $! > "$PIDF"
 sleep 3
-if kill -0 "$(cat $PIDF)" 2>/dev/null; then
-  echo "已启动 pid=$(cat $PIDF)"
+# setsid 后 $! 可能是很快就退出的 wrapper，pid 以 pgrep 的实测结果为准
+PIDS=$(pgrep -f 'publish-linux-(amd64|arm64) agent' 2>/dev/null | tr '\n' ' ')
+if [ -n "${PIDS// /}" ]; then
+  echo "$(echo $PIDS | awk '{print $1}')" > "$PIDF"
+  echo "已启动 pid=$(echo $PIDS)"
   "$BIN" status "$STATE" 2>/dev/null
   echo "日志: $(pwd)/$LOG"
 else
+  rm -f "$PIDF"
   echo "启动失败，看 $LOG"; tail -5 "$LOG"; exit 1
 fi
