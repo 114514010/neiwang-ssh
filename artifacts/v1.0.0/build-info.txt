@@ -1,0 +1,18 @@
+版本 v1.0.0
+构建时间 2026-12-20 13:11 (+08:00)
+构建环境 linux/amd64，go1.23.0，CGO_ENABLED=0（静态链接）
+交叉编译 arm64 同参数，GOARCH=arm64
+
+包含产物
+  publish-linux-amd64    4,657,304 B   转发工具，x86_64
+  publish-linux-arm64    4,456,600 B   转发工具，aarch64（平板/电视盒子/树莓派）
+  sshdsrv-linux-amd64    3,842,200 B   无 root 的 SSH 服务端，x86_64
+  sshdsrv-linux-arm64    3,801,240 B   无 root 的 SSH 服务端，aarch64
+
+复现命令（在仓库根目录）
+  make linux      # amd64 两个
+  make arm64      # arm64 两个
+
+验收状态（本次构建实测）
+  双向证书认证正向通过；无客户端证书 / 伪造证书 / 错指纹 / 错 token 四种伪造均被拒
+  经隧道 ssh 登录返回 OK；5 MB 传输 md5 一致
