@@ -8,10 +8,12 @@
 - **N-14 配置文件不再被 source**：新增 `conf.sh`（只按 `KEY=VALUE` 逐行解析、去掉行尾 `#` 注释），`start.sh`/`relay-start.sh`/`status.sh`/`connect.sh`/`start-bore.sh`/`test-publish.sh` 全部改用 `conf_load`。此前 `. ./publish.conf` 等于"配置文件可写 = 任意命令执行"，现在配置里写 `TOKEN=$(rm -rf ~)` 也只会被当成字面值。
 - **N-16 会话与待配对访客加上限**：`maxSessions=128`（超限直接回 `ERR too-many-sessions`，不再分配端口）、`maxPendingPerSession=512`（超限断开并记 `busy why=pending-full`），避免长期运行被无限注册或无限挂待配对连接吃满内存。
 - 并发安全用 `go build -race` 版本跑完整验收验证：`DATA RACE` 计数 0。
+- **补充（无服务器方案）**：`start-bore.sh` 不再强制 `PIN`（bore 模式用不到它，之前却会拦住没配 pin 的人），改为打印公共中继告警并透传 `WANT_PORT`；新增 `docs/nat-traversal.md`，把 bore.pub、免费 frp 服务、临时隧道、Tailscale Funnel、Cloudflare Tunnel 的取舍和安全边界一次讲清。
 
 ### 变更
 - `version` 子命令返回 `1.3.0`。
 - `artifacts/v1.3.0/{SHA256SUMS,build-info.txt}` 记录四个产物的哈希；同源码多次 `make` 哈希一致（可复现构建）。
+- Release `v1.3.0` 已挂 `neiwang-ssh-v1.3.0-binaries.zip`（四个静态二进制 + 哈希清单），包 sha256 `c8bc95…0be37e`。
 
 ## v1.2.0（2026-12-20）
 

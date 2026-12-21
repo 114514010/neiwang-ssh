@@ -6,7 +6,7 @@ Go 模块名 `neiwang-ssh`，可执行文件仍叫 `publish-linux-*`（脚本和
 
 - **接收端 `publish server`**：跑在有公网 IP 的机器上，等客户端上门登记，分配一个公网端口。
 - **发送端 `publish agent`**：跑在要被连的内网机器上，主动连出去，把本地 `127.0.0.1:22`（或任意端口）挂到接收端。
-- **免费兜底 `publish bore`**：两边都没公网 IP 时，借 bore.pub 当中转（免注册、免账号）。
+- **免费兜底 `publish bore`**：两边都没公网 IP 时，借 bore.pub 当中转（免注册、免账号、免自己买服务器）。
 
 ---
 
@@ -41,15 +41,19 @@ Go 模块名 `neiwang-ssh`，可执行文件仍叫 `publish-linux-*`（脚本和
 
 输出 `已发布 -> 服务器地址:7100`，之后 `ssh -p 7100 用户名@服务器地址` 就是那台内网机器。
 
-### B. 两边都在 NAT 后（都没有公网 IP）
+### B. 两边都在 NAT 后、也不想租服务器（借公共中继）
 
 ```bash
-./publish bore --to bore.pub --local 127.0.0.1:22
+./publish-linux-amd64 bore --to bore.pub --local 127.0.0.1:22
 # 已发布 -> bore.pub:随机端口
 ssh -p 随机端口 用户名@bore.pub
 ```
 
-bore.pub 是公共中继：**免注册、给裸 TCP 端口**，但端口随机、谁扫到谁能连，所以必须靠 ssh 自己的密钥认证兜底（务必关掉密码登录）。
+bore.pub **免注册、给裸 TCP 端口**，一条命令就能从公网连回来。代价要清楚：端口随机、谁扫到谁能连，中继本身不带 TLS
+（隧道里跑的是 ssh，内容仍是端到端加密的），且维持时间以 bore.pub 为准（社区反馈约 24 小时断一次，本项目会自动重连，端口可能变）。
+
+安全加固清单（这一步不能省）：`PasswordAuthentication no`、`PermitRootLogin no`、`AllowUsers` 只列一个用户、
+sshd 只监听 `127.0.0.1`、装 `fail2ban`。几种"无服务器"方案的对比见 [`docs/nat-traversal.md`](docs/nat-traversal.md)。
 
 ### C. 一键脚本
 
@@ -86,10 +90,10 @@ ALLOW_FP=agent 证书指纹       # 或 CLIENT_CA=ca.pem；两者都空则拒绝
 RELAY=127.0.0.1:7000
 TOKEN=你自己的随机令牌
 LOCAL=127.0.0.1:2222     # 要发布的本地服务
-WANT_PORT=0              # 0=自动分配，非 0=指定端口
+WANT_PORT=0              # 0=自动分配，非 0=指定端口（bore 模式也认它）
 STATE=state.json
 LOG=agent.log
-PIN=                     # 接收端证书指纹；留空直接拒绝启动
+PIN=                     # 接收端证书指纹；留空直接拒绝启动（bore 模式不用它）
 AGENT_CERT=agent.crt     # 首次启动自动生成并打印指纹
 AGENT_KEY=agent.key
 # INSECURE=1             # 确实要跳校验时的逃生口，会持续告警
@@ -132,7 +136,8 @@ AGENT_KEY=agent.key
 |---|---|
 | TLS 中继登录 | 通过 |
 | 5 MB 传输 md5 | 一致，365 ms ≈ 12 MB/s |
-| bore 模式 5 MB | 一致，407 ms |
+| bore 模式 SSH 登录（本地 mock 中继） | 通过 |
+| bore 模式 5 MB | 一致，md5 逐字节相同 |
 | 10 并发 | 10/10 |
 | 错误 token | 被拒 |
 | 错误证书指纹 | 被拒 |
@@ -182,11 +187,13 @@ sudo systemctl daemon-reload && sudo systemctl enable --now publish-relay
 5. **阻塞 `accept()` 导致端口假活。** 会话断开后循环卡在 `accept` 上，端口一直 LISTEN 却不响应。给 `Accept` 设 deadline，超时回头查会话存活。
 6. **测试脚本自己把被测进程干掉了。** 清理时按端口 kill，结果拿的是接收端的 pid。清理要按 pid 文件走。
 7. **带 `.git` 的克隆编译出来哈希不一样。** Go 默认 `-buildvcs` 会把提交信息嵌进二进制，同一份源码在有/无 `.git` 的目录里产出两种哈希。Makefile 里加 `-buildvcs=false` 后两边一致。
+8. **限流写成“全局桶”会把正常日志也吞了。** 初期给失败日志按来源限流后，发现同来源正常事件也进同一个桶；限流键必须带事件类型（`bad-token:<ip>` 而不是 `<ip>`）。
 
 ## 8. 已知限制
 
 - 接收端单进程、单端口段（默认 7100–7199，可调），没有多租户隔离；自己用没问题，多人用建议每人独立 token + 端口段。
 - 端口池默认 100 个，占满后合法 agent 拿到 `ERR no-free-port`；配额与端口池都只做单机内限制，没有跨机协调。
 - `conf.sh` 的解析刻意做得很笨：不支持引号包裹的值、不支持多行值、值里不能含 `#`。够用就好，别为它加复杂度。
-- bore 模式的帧格式已按 bore 源码在本地 mock 服务端验证通过（SSH 穿透 + 5 MB 传输），但到真实 bore.pub 的连通性要在有公网的机器上跑一次才算定论。
+- bore 模式的帧格式已按 bore 源码在本地 mock 服务端验证通过（SSH 登录 + 5 MB 传输），但到真实 bore.pub 的连通性要在能上网的机器上跑一次才算定论。
+- bore 模式没有 TLS、也没有双向证书，安全完全依赖 ssh 自身的密钥认证；端口公开，必须关密码登录。
 - 只转发 TCP，没有 UDP。
