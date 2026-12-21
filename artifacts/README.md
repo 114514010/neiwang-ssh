@@ -26,6 +26,8 @@ chmod +x publish-linux-amd64
 二进制体积 3–5 MB，不适合走 git 提交，所以分两处：
 
 - **优先**：仓库的 Releases 页面（同名 tag 与这里的目录一致），直接下。
+  已挂资产的版本：**v1.3.0** → `neiwang-ssh-v1.3.0-binaries.zip`（含四个静态二进制 + SHA256SUMS + build-info + README），
+  包 sha256 `c8bc952907dc92ac890163e2a8419c210ff42dfe27227947669539e6f40be37e`，解压后 `sha256sum -c SHA256SUMS` 四项应全 OK。
 - **兜底**：自己编，`make linux` / `make arm64`，产物落在 `dist/`，与本目录的 `SHA256SUMS` 应逐字节一致（Go 静态构建可复现）。
 
 `SHA256SUMS` 与 `build-info.txt` 本身就是“这个版本长什么样”的凭证：即使二进制没传上来，
